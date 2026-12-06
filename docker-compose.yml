@@ -1,0 +1,30 @@
+# Local S3-compatible server for integration tests.
+# Silo is a community-maintained fork of MinIO (MinIO no longer publishes free images).
+# Credentials below are test-only values for this local container.
+services:
+  silo:
+    image: pgsty/silo:latest
+    command: server /data --console-address ":9001"
+    ports:
+      - "127.0.0.1:19000:9000"
+      - "127.0.0.1:19001:9001"
+    environment:
+      MINIO_ROOT_USER: bucketeer
+      MINIO_ROOT_PASSWORD: bucketeer-test-secret
+    volumes:
+      - silo-data:/data
+
+  # SSH jump hosts for the BucketeerSSH integration tests. Only started with the "ssh" profile:
+  #   docker compose --profile ssh up -d --build
+  # Chain: 127.0.0.1:12222 (ssh-bastion) -> ssh-inner:22 -> silo:9000. Users: tunnel / nofwd,
+  # password "tunnel-test-password", keys in Tests/BucketeerSSHTests/Fixtures (test-only values).
+  ssh-bastion:
+    profiles: ["ssh"]
+    build: ./docker/ssh
+    ports:
+      - "127.0.0.1:12222:22"
+  ssh-inner:
+    profiles: ["ssh"]
+    build: ./docker/ssh
+volumes:
+  silo-data:

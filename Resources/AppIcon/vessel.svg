@@ -1,0 +1,6 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024">
+  <title>Vessel — three tapering slabs (rim 100%, middle 80%, bottom 60%)</title>
+  <path id="slab-bottom" d="M350.08 756.44A48 48 0 0 1 397.33 700L626.67 700A48 48 0 0 1 673.92 756.44L671.06 772.44A48 48 0 0 1 623.81 812L400.19 812A48 48 0 0 1 352.94 772.44Z" fill="#FFFFFF" fill-opacity="0.6"/>
+  <path id="slab-middle" d="M284.08 616.44A48 48 0 0 1 331.33 560L692.67 560A48 48 0 0 1 739.92 616.44L737.06 632.44A48 48 0 0 1 689.81 672L334.19 672A48 48 0 0 1 286.94 632.44Z" fill="#FFFFFF" fill-opacity="0.8"/>
+  <path id="slab-rim" d="M217.95 493.56A34 34 0 0 1 251.77 456L772.23 456A34 34 0 0 1 806.05 493.56L805.2 501.56A34 34 0 0 1 771.39 532L252.61 532A34 34 0 0 1 218.8 501.56Z" fill="#FFFFFF"/>
+</svg>

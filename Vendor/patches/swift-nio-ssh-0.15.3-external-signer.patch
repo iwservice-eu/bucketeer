@@ -1,0 +1,449 @@
+diff -ruN a/Sources/NIOSSH/SSHMessages.swift b/Sources/NIOSSH/SSHMessages.swift
+--- a/Sources/NIOSSH/SSHMessages.swift	2026-12-06 12:14:15
++++ b/Sources/NIOSSH/SSHMessages.swift	2026-12-06 12:14:15
+@@ -151,6 +151,8 @@
+         enum PublicKeyAuthType: Equatable {
+             case known(key: NIOSSHPublicKey, signature: NIOSSHSignature?)
+             case unknown
++            // BUCKETEER PATCH (external signer): a signed request for an externally held key (client side only).
++            case external(algorithm: String, publicKeyBlob: ByteBuffer, signature: ByteBuffer)
+         }
+ 
+         var username: String
+@@ -1383,6 +1385,15 @@
+                     buffer.writeSSHSignature(signature)
+                 }
+             }
++
++        // BUCKETEER PATCH (external signer): begin
++        case .publicKey(.external(algorithm: let algorithm, publicKeyBlob: var publicKeyBlob, signature: var signature)):
++            writtenBytes += self.writeSSHString("publickey".utf8)
++            writtenBytes += self.writeSSHBoolean(true)
++            writtenBytes += self.writeSSHString(algorithm.utf8)
++            writtenBytes += self.writeSSHString(&publicKeyBlob)
++            writtenBytes += self.writeSSHString(&signature)
++        // BUCKETEER PATCH (external signer): end
+ 
+         case .publicKey(.unknown):
+             preconditionFailure("We cannot write user auth request messages on unknown keys")
+diff -ruN a/Sources/NIOSSH/User Authentication/UserAuthSignablePayload.swift b/Sources/NIOSSH/User Authentication/UserAuthSignablePayload.swift
+--- a/Sources/NIOSSH/User Authentication/UserAuthSignablePayload.swift	2026-12-06 12:14:15
++++ b/Sources/NIOSSH/User Authentication/UserAuthSignablePayload.swift	2026-12-06 12:14:15
+@@ -52,4 +52,31 @@
+ 
+         self.bytes = newBuffer
+     }
++
++    // BUCKETEER PATCH (external signer): begin
++    /// The payload for a key given as an algorithm name and a wire-format public key blob (external signers).
++    init(
++        sessionIdentifier: ByteBuffer,
++        userName: String,
++        serviceName: String,
++        algorithm: String,
++        publicKeyBlob: ByteBuffer
++    ) {
++        var sessionIdentifier = sessionIdentifier
++        var publicKeyBlob = publicKeyBlob
++        var newBuffer = sessionIdentifier
++        newBuffer.clear(minimumCapacity: 1024)
++
++        newBuffer.writeSSHString(&sessionIdentifier)
++        newBuffer.writeInteger(SSHMessage.UserAuthRequestMessage.id)
++        newBuffer.writeSSHString(userName.utf8)
++        newBuffer.writeSSHString(serviceName.utf8)
++        newBuffer.writeSSHString("publickey".utf8)
++        newBuffer.writeSSHBoolean(true)
++        newBuffer.writeSSHString(algorithm.utf8)
++        newBuffer.writeSSHString(&publicKeyBlob)
++
++        self.bytes = newBuffer
++    }
++    // BUCKETEER PATCH (external signer): end
+ }
+diff -ruN a/Sources/NIOSSH/User Authentication/UserAuthenticationMethod.swift b/Sources/NIOSSH/User Authentication/UserAuthenticationMethod.swift
+--- a/Sources/NIOSSH/User Authentication/UserAuthenticationMethod.swift	2026-12-06 12:14:15
++++ b/Sources/NIOSSH/User Authentication/UserAuthenticationMethod.swift	2026-12-06 12:14:15
+@@ -187,6 +187,15 @@
+ 
+         /// The client believes it does not need authentication.
+         case none
++
++        // BUCKETEER PATCH (external signer): begin
++        /// The client would like to perform public key authentication with a key whose private part
++        /// is held elsewhere (an SSH agent, a hardware token, the system keychain, ...).
++        ///
++        /// ``NIOSSH`` builds the data to be signed (RFC 4252 § 7) and asks the
++        /// ``NIOSSHUserAuthenticationOffer/Offer-swift.enum/ExternalKey`` to sign it.
++        case externalKey(ExternalKey)
++        // BUCKETEER PATCH (external signer): end
+     }
+ }
+ 
+@@ -234,7 +243,105 @@
+     }
+ }
+ 
++// BUCKETEER PATCH (external signer): begin
++extension NIOSSHUserAuthenticationOffer.Offer {
++    /// A public key whose signatures are produced outside of ``NIOSSH``, e.g. by an SSH agent.
++    ///
++    /// The key is described by its SSH wire-format public key blob (RFC 4253 § 6.6, the base64 part of an
++    /// `authorized_keys` line) and the public key algorithm name used in the authentication request. For most keys
++    /// the algorithm name is the key type (`ssh-ed25519`, `ecdsa-sha2-nistp256`, ...). RSA keys (`ssh-rsa` blobs)
++    /// use `rsa-sha2-256` or `rsa-sha2-512` (RFC 8332).
++    ///
++    /// The signer receives the exact bytes to sign (session identifier, `SSH_MSG_USERAUTH_REQUEST`, user name,
++    /// service, `"publickey"`, `TRUE`, algorithm name, public key blob) and must return the SSH signature blob:
++    ///
++    ///     string    signature format identifier (must equal `algorithm`)
++    ///     string    signature
++    ///
++    /// which is what an SSH agent returns in `SSH_AGENT_SIGN_RESPONSE`. A signer that fails its future fails the
++    /// authentication attempt with that error; a blob of the wrong shape fails it with
++    /// ``NIOSSHError/ErrorType-swift.struct/invalidUserAuthSignature``.
++    public struct ExternalKey: Sendable {
++        /// The public key algorithm name sent to the server and covered by the signature.
++        public var algorithm: String
++
++        /// The SSH wire-format public key blob sent to the server.
++        public var publicKeyBlob: ByteBuffer
++
++        /// Signs the user authentication payload. Called on the connection's event loop.
++        public var sign: @Sendable (_ dataToSign: ByteBuffer, _ eventLoop: EventLoop) -> EventLoopFuture<ByteBuffer>
++
++        public init(
++            algorithm: String,
++            publicKeyBlob: ByteBuffer,
++            sign: @escaping @Sendable (_ dataToSign: ByteBuffer, _ eventLoop: EventLoop) -> EventLoopFuture<ByteBuffer>
++        ) {
++            self.algorithm = algorithm
++            self.publicKeyBlob = publicKeyBlob
++            self.sign = sign
++        }
++
++        /// Creates an external key whose signer is an `async` function.
++        @available(macOS 10.15, iOS 13, tvOS 13, watchOS 6, *)
++        public init(
++            algorithm: String,
++            publicKeyBlob: ByteBuffer,
++            sign: @escaping @Sendable (_ dataToSign: ByteBuffer) async throws -> ByteBuffer
++        ) {
++            self.init(algorithm: algorithm, publicKeyBlob: publicKeyBlob) { data, eventLoop in
++                let promise = eventLoop.makePromise(of: ByteBuffer.self)
++                promise.completeWithTask { try await sign(data) }
++                return promise.futureResult
++            }
++        }
++    }
++}
++
+ extension SSHMessage.UserAuthRequestMessage {
++    /// Builds the request for `request`, asking an external signer for the signature when needed.
++    static func make(
++        request: NIOSSHUserAuthenticationOffer,
++        sessionID: ByteBuffer,
++        eventLoop: EventLoop
++    ) -> EventLoopFuture<SSHMessage.UserAuthRequestMessage> {
++        guard case .externalKey(let externalKey) = request.offer else {
++            return eventLoop.makeCompletedFuture { try Self(request: request, sessionID: sessionID) }
++        }
++        let username = request.username
++        let service = "ssh-connection"
++        let dataToSign = UserAuthSignablePayload(
++            sessionIdentifier: sessionID,
++            userName: username,
++            serviceName: service,
++            algorithm: externalKey.algorithm,
++            publicKeyBlob: externalKey.publicKeyBlob
++        )
++        return externalKey.sign(dataToSign.bytes, eventLoop).hop(to: eventLoop).flatMapThrowing { signature in
++            try Self(username: username, service: service, externalKey: externalKey, signature: signature)
++        }
++    }
++
++    /// A signed public key request for an external key. Checks the shape of the signature blob.
++    init(username: String, service: String, externalKey: NIOSSHUserAuthenticationOffer.Offer.ExternalKey,
++         signature: ByteBuffer) throws {
++        var reader = signature
++        guard let format = reader.readSSHString(), reader.readSSHString() != nil, reader.readableBytes == 0,
++            format.readableBytesView.elementsEqual(externalKey.algorithm.utf8)
++        else {
++            throw NIOSSHError.invalidUserAuthSignature
++        }
++        self.init(
++            username: username,
++            service: service,
++            method: .publicKey(
++                .external(algorithm: externalKey.algorithm, publicKeyBlob: externalKey.publicKeyBlob, signature: signature)
++            )
++        )
++    }
++}
++// BUCKETEER PATCH (external signer): end
++
++extension SSHMessage.UserAuthRequestMessage {
+     init(request: NIOSSHUserAuthenticationOffer, sessionID: ByteBuffer) throws {
+         // We only ever ask for the ssh-connection service.
+         self.username = request.username
+@@ -256,6 +363,8 @@
+             fatalError("Unsupported")
+         case .none:
+             self.method = .none
++        case .externalKey:  // BUCKETEER PATCH (external signer): signed asynchronously, see `make`.
++            preconditionFailure("External keys are signed by SSHMessage.UserAuthRequestMessage.make")
+         }
+     }
+ }
+diff -ruN a/Sources/NIOSSH/User Authentication/UserAuthenticationStateMachine.swift b/Sources/NIOSSH/User Authentication/UserAuthenticationStateMachine.swift
+--- a/Sources/NIOSSH/User Authentication/UserAuthenticationStateMachine.swift	2026-12-06 12:14:15
++++ b/Sources/NIOSSH/User Authentication/UserAuthenticationStateMachine.swift	2026-12-06 12:14:15
+@@ -471,8 +471,11 @@
+         delegate.nextAuthenticationType(availableMethods: methods, nextChallengePromise: promise)
+ 
+         // The explicit capture list is here to force a copy of the buffer, rather than capturing self.
+-        return promise.futureResult.flatMapThrowing { [sessionID = self.sessionID] request in
+-            try request.map { try SSHMessage.UserAuthRequestMessage(request: $0, sessionID: sessionID) }
++        // BUCKETEER PATCH (external signer): building the request may wait for an external signature.
++        return promise.futureResult.flatMap { [sessionID = self.sessionID, loop = self.loop] request in
++            guard let request else { return loop.makeSucceededFuture(nil) }
++            return SSHMessage.UserAuthRequestMessage.make(request: request, sessionID: sessionID, eventLoop: loop)
++                .map { Optional($0) }
+         }
+     }
+ }
+@@ -534,7 +537,7 @@
+             // For now we do a shortcut: we just say that all keys are acceptable, rather than ask the delegate.
+             return self.loop.makeSucceededFuture(.publicKeyOK(.init(key: key)))
+ 
+-        case .publicKey(.unknown):
++        case .publicKey(.unknown), .publicKey(.external):  // BUCKETEER PATCH: `.external` is never parsed.
+             // We don't known the algorithm, the auth attempt has failed.
+             return self.loop.makeSucceededFuture(
+                 .failure(.init(authentications: delegate.supportedAuthenticationMethods.strings, partialSuccess: false))
+diff -ruN a/Tests/NIOSSHTests/ExternalKeyUserAuthTests.swift b/Tests/NIOSSHTests/ExternalKeyUserAuthTests.swift
+--- a/Tests/NIOSSHTests/ExternalKeyUserAuthTests.swift	1970-01-01 01:00:00
++++ b/Tests/NIOSSHTests/ExternalKeyUserAuthTests.swift	2026-12-06 12:14:15
+@@ -0,0 +1,222 @@
++//===----------------------------------------------------------------------===//
++//
++// This source file is part of the SwiftNIO open source project
++//
++// Copyright (c) 2026 Apple Inc. and the SwiftNIO project authors
++// Licensed under Apache License v2.0
++//
++// See LICENSE.txt for license information
++// See CONTRIBUTORS.txt for the list of SwiftNIO project authors
++//
++// SPDX-License-Identifier: Apache-2.0
++//
++//===----------------------------------------------------------------------===//
++
++// BUCKETEER PATCH (external signer): tests for `NIOSSHUserAuthenticationOffer.Offer.ExternalKey`.
++
++import Crypto
++import NIOCore
++import NIOEmbedded
++import XCTest
++
++@testable import NIOSSH
++
++/// Signs like an external agent would, using an in-memory key: returns `string format, string signature`.
++private func externalKey(for key: NIOSSHPrivateKey, signed: @escaping @Sendable (ByteBuffer) -> Void = { _ in })
++    -> NIOSSHUserAuthenticationOffer.Offer.ExternalKey
++{
++    var blob = ByteBuffer()
++    blob.writeSSHHostKey(key.publicKey)
++    return .init(algorithm: String(key.hostKeyAlgorithms[0]), publicKeyBlob: blob) { data, eventLoop in
++        signed(data)
++        let backing: NIOSSHSignature.BackingSignature
++        do {
++            switch key.backingKey {
++            case .ed25519(let k): backing = .ed25519(.data(try k.signature(for: data.readableBytesView)))
++            case .ecdsaP256(let k): backing = .ecdsaP256(try k.signature(for: data.readableBytesView))
++            case .ecdsaP384(let k): backing = .ecdsaP384(try k.signature(for: data.readableBytesView))
++            case .ecdsaP521(let k): backing = .ecdsaP521(try k.signature(for: data.readableBytesView))
++            #if canImport(Darwin)
++            case .secureEnclaveP256(let k): backing = .ecdsaP256(try k.signature(for: data.readableBytesView))
++            #endif
++            }
++        } catch {
++            return eventLoop.makeFailedFuture(error)
++        }
++        var signature = ByteBuffer()
++        signature.writeSSHSignature(NIOSSHSignature(backingSignature: backing))
++        return eventLoop.makeSucceededFuture(signature)
++    }
++}
++
++private final class ExternalKeyClientAuth: NIOSSHClientUserAuthenticationDelegate {
++    private var key: NIOSSHUserAuthenticationOffer.Offer.ExternalKey?
++
++    init(_ key: NIOSSHUserAuthenticationOffer.Offer.ExternalKey) {
++        self.key = key
++    }
++
++    func nextAuthenticationType(
++        availableMethods: NIOSSHAvailableUserAuthenticationMethods,
++        nextChallengePromise: EventLoopPromise<NIOSSHUserAuthenticationOffer?>
++    ) {
++        guard availableMethods.contains(.publicKey), let key = self.key else {
++            nextChallengePromise.succeed(nil)
++            return
++        }
++        self.key = nil
++        nextChallengePromise.succeed(.init(username: "foo", serviceName: "ssh-connection", offer: .externalKey(key)))
++    }
++}
++
++private struct TestError: Error {}
++
++private final class Counter: @unchecked Sendable {  // Only used on an EmbeddedEventLoop.
++    var value = 0
++}
++
++final class ExternalKeyUserAuthTests: XCTestCase {
++    private var sessionID: ByteBuffer {
++        var buffer = ByteBuffer()
++        buffer.writeBytes(Array(repeating: UInt8(0x42), count: 32))
++        return buffer
++    }
++
++    private let keys: [NIOSSHPrivateKey] = [
++        .init(ed25519Key: .init()), .init(p256Key: .init()), .init(p384Key: .init()), .init(p521Key: .init()),
++    ]
++
++    func testPayloadMatchesInMemoryKeyPayload() throws {
++        for key in self.keys {
++            var blob = ByteBuffer()
++            blob.writeSSHHostKey(key.publicKey)
++            let external = UserAuthSignablePayload(
++                sessionIdentifier: self.sessionID,
++                userName: "foo",
++                serviceName: "ssh-connection",
++                algorithm: String(key.hostKeyAlgorithms[0]),
++                publicKeyBlob: blob
++            )
++            let inMemory = UserAuthSignablePayload(
++                sessionIdentifier: self.sessionID,
++                userName: "foo",
++                serviceName: "ssh-connection",
++                publicKey: key.publicKey
++            )
++            XCTAssertEqual(external.bytes, inMemory.bytes)
++        }
++    }
++
++    func testRSAPayloadUsesTheSignatureAlgorithmName() throws {
++        var blob = ByteBuffer()
++        blob.writeSSHString("ssh-rsa".utf8)
++        blob.writeBytes([0, 0, 0, 1, 3, 0, 0, 0, 1, 7])
++        var payload = UserAuthSignablePayload(
++            sessionIdentifier: self.sessionID,
++            userName: "foo",
++            serviceName: "ssh-connection",
++            algorithm: "rsa-sha2-512",
++            publicKeyBlob: blob
++        ).bytes
++        XCTAssertEqual(payload.readSSHString(), self.sessionID)
++        XCTAssertEqual(payload.readInteger(as: UInt8.self), 50)
++        XCTAssertEqual(payload.readSSHString().map { String(buffer: $0) }, "foo")
++        XCTAssertEqual(payload.readSSHString().map { String(buffer: $0) }, "ssh-connection")
++        XCTAssertEqual(payload.readSSHString().map { String(buffer: $0) }, "publickey")
++        XCTAssertEqual(payload.readSSHBoolean(), true)
++        XCTAssertEqual(payload.readSSHString().map { String(buffer: $0) }, "rsa-sha2-512")
++        XCTAssertEqual(payload.readSSHString(), blob)
++        XCTAssertEqual(payload.readableBytes, 0)
++    }
++
++    func testSignedRequestRoundTripsAndVerifies() throws {
++        let loop = EmbeddedEventLoop()
++        for key in self.keys {
++            let offer = NIOSSHUserAuthenticationOffer(
++                username: "foo",
++                serviceName: "ssh-connection",
++                offer: .externalKey(externalKey(for: key))
++            )
++            let request = try SSHMessage.UserAuthRequestMessage.make(
++                request: offer,
++                sessionID: self.sessionID,
++                eventLoop: loop
++            ).wait()
++
++            // On the wire it is a normal signed public key request that NIOSSH (as a server) accepts.
++            var buffer = ByteBuffer()
++            buffer.writeSSHMessage(.userAuthRequest(request))
++            guard case .some(.userAuthRequest(let parsed)) = try buffer.readSSHMessage(),
++                case .publicKey(.known(key: let parsedKey, signature: .some(let signature))) = parsed.method
++            else {
++                XCTFail("Unexpected message for \(key.hostKeyAlgorithms)")
++                continue
++            }
++            XCTAssertEqual(parsed.username, "foo")
++            XCTAssertEqual(parsed.service, "ssh-connection")
++            XCTAssertEqual(parsedKey, key.publicKey)
++            let payload = UserAuthSignablePayload(
++                sessionIdentifier: self.sessionID,
++                userName: "foo",
++                serviceName: "ssh-connection",
++                publicKey: key.publicKey
++            )
++            XCTAssertTrue(parsedKey.isValidSignature(signature, for: payload))
++        }
++    }
++
++    func testSignatureWithTheWrongFormatIsRejected() throws {
++        let loop = EmbeddedEventLoop()
++        var blob = ByteBuffer()
++        blob.writeSSHString("ssh-rsa".utf8)
++        let key = NIOSSHUserAuthenticationOffer.Offer.ExternalKey(algorithm: "rsa-sha2-256", publicKeyBlob: blob) {
++            _,
++            eventLoop in
++            var signature = ByteBuffer()
++            signature.writeSSHString("ssh-rsa".utf8)  // SHA-1 signature: not what was asked for.
++            signature.writeSSHString([1, 2, 3])
++            return eventLoop.makeSucceededFuture(signature)
++        }
++        let offer = NIOSSHUserAuthenticationOffer(username: "foo", serviceName: "", offer: .externalKey(key))
++        XCTAssertThrowsError(
++            try SSHMessage.UserAuthRequestMessage.make(request: offer, sessionID: self.sessionID, eventLoop: loop).wait()
++        ) { error in
++            XCTAssertEqual((error as? NIOSSHError)?.type, .invalidUserAuthSignature)
++        }
++    }
++
++    func testSignerErrorsPropagate() throws {
++        let loop = EmbeddedEventLoop()
++        let key = NIOSSHUserAuthenticationOffer.Offer.ExternalKey(algorithm: "ssh-ed25519", publicKeyBlob: ByteBuffer()) {
++            _,
++            eventLoop in
++            eventLoop.makeFailedFuture(TestError())
++        }
++        let offer = NIOSSHUserAuthenticationOffer(username: "foo", serviceName: "", offer: .externalKey(key))
++        XCTAssertThrowsError(
++            try SSHMessage.UserAuthRequestMessage.make(request: offer, sessionID: self.sessionID, eventLoop: loop).wait()
++        ) { error in
++            XCTAssertTrue(error is TestError)
++        }
++    }
++
++    func testEndToEndAuthentication() throws {
++        for key in self.keys {
++            let channel = BackToBackEmbeddedChannel()
++            defer { try? channel.finish() }
++            let signed = Counter()
++            var harness = TestHarness()
++            harness.clientAuthDelegate = ExternalKeyClientAuth(externalKey(for: key) { _ in signed.value += 1 })
++            harness.serverAuthDelegate = ExpectPublicKeyAuth(key.publicKey)
++
++            XCTAssertNoThrow(try channel.configureWithHarness(harness))
++            XCTAssertNoThrow(try channel.activate())
++            XCTAssertNoThrow(try channel.interactInMemory())
++            XCTAssertEqual(signed.value, 1)
++
++            _ = try channel.createNewChannel()
++            XCTAssertNoThrow(try channel.interactInMemory())
++            XCTAssertEqual(channel.activeServerChannels.count, 1)
++        }
++    }
++}
