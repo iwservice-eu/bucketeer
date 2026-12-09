@@ -23,6 +23,8 @@ struct AppError: Error, Identifiable, Equatable, Sendable {
         case accessDenied
         case unreachable
         case offline
+        /// macOS Local Network privacy blocks the connection to a LAN host.
+        case localNetworkDenied
         case credentialsRejected
         case bucketNotFound
         case notFound
@@ -96,6 +98,12 @@ struct AppError: Error, Identifiable, Equatable, Sendable {
                 }
                 if client.isCancelled {
                     return AppError(kind: .cancelled, title: String(localized: "Cancelled"), message: "", details: text)
+                }
+                if client.isLocalNetworkDenied || (client.isOffline && LocalNetworkHost.isLocal(host)) {
+                    return AppError(kind: .localNetworkDenied,
+                                    title: String(localized: "Bucketeer Can’t Use the Local Network"),
+                                    message: String(localized: "macOS is blocking the connection to \(host). Turn on Bucketeer in System Settings → Privacy & Security → Local Network, then try again."),
+                                    details: text)
                 }
                 if client.isOffline {
                     return AppError(kind: .offline, title: String(localized: "You’re Offline"),

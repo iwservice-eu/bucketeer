@@ -69,13 +69,31 @@ public enum S3ClientError: Error, Sendable, Equatable {
     public static func transportFailure(_ error: any Error) -> S3ClientError {
         if let client = error as? S3ClientError { return client }
         if let urlError = error as? URLError {
-            return .network(code: urlError.code, description: urlError.localizedDescription)
+            return .network(code: urlError.code, description: describe(urlError as NSError))
         }
         let nsError = error as NSError
         if nsError.domain == NSURLErrorDomain {
-            return .network(code: URLError.Code(rawValue: nsError.code), description: nsError.localizedDescription)
+            return .network(code: URLError.Code(rawValue: nsError.code), description: describe(nsError))
         }
         return .transport(error.localizedDescription)
+    }
+
+    static let localNetworkProhibitedMarker = "Local network prohibited"
+
+    /// The error text, plus the reason macOS blocked the path when it was the Local Network privacy setting
+    /// (`URLSession` reports that only as “offline”).
+    static func describe(_ error: NSError) -> String {
+        let path = error.userInfo["_NSURLErrorNWPathKey"].map { String(describing: $0) } ?? ""
+        if path.localizedCaseInsensitiveContains(localNetworkProhibitedMarker) {
+            return "\(error.localizedDescription) (\(localNetworkProhibitedMarker))"
+        }
+        return error.localizedDescription
+    }
+
+    /// macOS denied this app access to the local network (System Settings → Privacy & Security → Local Network).
+    public var isLocalNetworkDenied: Bool {
+        guard case .network(_, let description) = self else { return false }
+        return description.localizedCaseInsensitiveContains(Self.localNetworkProhibitedMarker)
     }
 
     /// The `URLError` code of a `.network` failure.

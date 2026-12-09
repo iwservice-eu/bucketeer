@@ -29,3 +29,35 @@ Serwer: `http://192.168.0.5:9000` (`Server: microos`), 2026-12-06. Testy podpisa
 - HEAD/GET: `Content-Length`, `ETag` (= MD5 dla zwykłego PUT), `Last-Modified`, `Accept-Ranges`, `x-amz-version-id`.
 - `ListObjectsV2` z `delimiter`, `max-keys`, `encoding-type=url`.
 - Anonimowe żądania → `403 AccessDenied`.
+
+---
+
+# Release 18 — ponowny test (2026-12-06)
+
+Zestaw 27 testów (`BucketeerCore`, SigV4, path-style) na tymczasowym buckecie `bucketeer-compat-<ts>`, usuniętym po teście. Wynik: **25/27**.
+
+## Naprawione względem release 17
+
+- **P1-1 dekodowanie ścieżki** — PUT/HEAD/GET/DELETE/CopyObject działają dla kluczy ze spacjami, polskimi znakami, `+`, `%`, `&`, `=`, `~`, `*`, `()`; ETag = MD5; listing zwraca dokładnie te klucze; DELETE faktycznie usuwa.
+- **P1-2 ListBuckets** — podpisane `GET /` zwraca listę, nowy bucket jest na niej; niepodpisane → `403`.
+- **P2 keep-alive** — 0/58 odpowiedzi z `Connection: close`.
+- HEAD z błędem: `404` bez ciała. `Prefix` w ListObjectsV2 kodowany przy `encoding-type=url`.
+
+## Działa też
+
+CreateBucket/HeadBucket/DeleteBucket (z poprawnym `409 BucketNotEmpty`), paginacja ListObjectsV2, delimiter/CommonPrefixes ze spacją, Range GET (206), NoSuchKey, tagowanie, multipart 5+5+1 MiB (ETag `-3`, ListParts, Complete, Abort), wersjonowanie (2 wersje + delete marker), `GET ?lifecycle` → `404 NoSuchLifecycleConfiguration`.
+
+## Nowe problemy
+
+1. **P1 — Content-Type i `x-amz-meta-*` nie są zapisywane.** `PUT` z `Content-Type: text/x-test` i `x-amz-meta-owner: bucketeer` → HEAD zwraca `Content-Type: application/octet-stream` i żadnych `x-amz-meta-*`. Pliki pobierane z innych klientów/przeglądarki tracą typ MIME, inspektor metadanych w Bucketeerze jest pusty. (W release 17 tego nie testowałem.)
+2. **P2 — ListMultipartUploads z `encoding-type=url` koduje `Key`, ale nie deklaruje `<EncodingType>url</EncodingType>`.** Klient nie wie, że ma dekodować → widzi `multi+part+%C5%BC.bin` i nie może przerwać/wznowić uploadu pod tym kluczem. Dodać `EncodingType` (jak w ListObjectsV2) i kodować też `KeyMarker`, `NextKeyMarker`, `Prefix`, `Delimiter`.
+3. Nagłówek `Server` zmienił się z `microos` na `Standalone-Protection` — zamierzone (rebranding produktu).
+- Problemy 1–2 przekazane do poprawki w release 19/20; ponowny test po wdrożeniu.
+
+# Release 22 — ponowny test 2026-12-09 (urządzenie pod `http://192.168.0.6:9000`)
+
+Wynik: **27/27**. Oba problemy z release 18 naprawione:
+- `Content-Type` i `x-amz-meta-*` są zapisywane i zwracane przez HEAD.
+- ListMultipartUploads z `encoding-type=url` deklaruje `EncodingType`, klucz dekoduje się poprawnie.
+
+Keep-alive: 0/61 odpowiedzi z `Connection: close`. Usuwanie wersji `null` i delete markerów w buckecie z wersjonowaniem działa jak w AWS.

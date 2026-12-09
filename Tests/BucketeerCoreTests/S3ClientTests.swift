@@ -128,3 +128,19 @@ struct ListingKeyEncodingTests {
         #expect(page.objects.map(\.key) == ["a+b%20c.txt"])
     }
 }
+
+@Suite("Local network denial")
+struct LocalNetworkDenialTests {
+    @Test func detectsProhibitedPath() {
+        let error = NSError(domain: NSURLErrorDomain, code: URLError.notConnectedToInternet.rawValue,
+                            userInfo: ["_NSURLErrorNWPathKey": "unsatisfied (Local network prohibited), interface: en0"])
+        let client = S3ClientError.transportFailure(error)
+        #expect(client.isLocalNetworkDenied)
+        #expect(client.isOffline)
+    }
+
+    @Test func plainOfflineIsNotDenial() {
+        let client = S3ClientError.transportFailure(URLError(.notConnectedToInternet))
+        #expect(!client.isLocalNetworkDenied)
+    }
+}

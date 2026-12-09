@@ -151,6 +151,15 @@ struct ErrorState: View {
                 try? await Task.sleep(for: .seconds(10))
                 if !Task.isCancelled { listing.retry() }
             }
+        case .localNetworkDenied:
+            ContentUnavailableView {
+                Label(error.title, systemImage: "network.slash")
+            } description: {
+                Text(error.message)
+            } actions: {
+                Button("Open Local Network Settings…") { LocalNetworkSettings.open() }
+                Button("Try Again") { browser.session?.invalidateConnection(); listing.retry() }
+            }
         case .offline:
             ContentUnavailableView("You’re Offline", systemImage: "wifi.slash",
                                    description: Text("Showing items loaded earlier."))

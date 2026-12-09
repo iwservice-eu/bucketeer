@@ -286,6 +286,9 @@ private struct ProblemPopover: View {
                     Button("Review Certificate…") { browser.sheet = .trustCertificate(accountID: session.account.id, certificate) }
                 case .credentialsRejected, .missingSecret, .unsupportedProfile:
                     Button("Open Account Settings…", action: openAccountSettings)
+                case .localNetworkDenied:
+                    Button("Open Local Network Settings…") { LocalNetworkSettings.open() }
+                    Button("Try Again") { session.invalidateConnection(); Task { await session.refreshBuckets() } }
                 default:
                     Button("Try Again") { Task { await session.refreshBuckets() } }
                 }

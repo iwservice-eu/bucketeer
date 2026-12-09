@@ -85,6 +85,7 @@ cat > "$APP/Contents/Info.plist" <<PLIST
     <key>NSPrincipalClass</key><string>NSApplication</string>
     <key>NSSupportsAutomaticTermination</key><false/>
     <key>NSHumanReadableCopyright</key><string>Bucketeer</string>
+    <key>NSLocalNetworkUsageDescription</key><string>Bucketeer connects to S3 servers on your local network, such as a NAS or a MinIO server.</string>
     ${ICON_PLIST}
     <!-- Plain HTTP endpoints are allowed only after explicit per-account consent in the app (spec 9.4). -->
     <key>NSAppTransportSecurity</key>
@@ -118,6 +119,13 @@ cat > "$ENTITLEMENTS" <<PLIST
 PLIST
 
 echo "▸ Signing ($SIGN_IDENTITY)…"
-codesign --force --sign "$SIGN_IDENTITY" --options runtime --entitlements "$ENTITLEMENTS" --timestamp=none "$APP"
+# Ad-hoc signatures get a cdhash-only designated requirement, so every rebuild looks like a new app to
+# privacy settings (Local Network, Keychain prompts). Pin the requirement to the bundle ID for ad-hoc builds.
+REQUIREMENT_ARGS=()
+if [[ "$SIGN_IDENTITY" == "-" ]]; then
+    REQUIREMENT_ARGS=(--requirements "=designated => identifier \"${BUNDLE_ID}\"")
+fi
+codesign --force --sign "$SIGN_IDENTITY" --options runtime --entitlements "$ENTITLEMENTS" --timestamp=none \
+    "${REQUIREMENT_ARGS[@]}" "$APP"
 codesign --verify --strict "$APP"
 echo "✓ $APP"

@@ -158,3 +158,17 @@ struct TransferUITests {
         #expect(options.engineOptions == BucketeerTransfer.UploadOptions())
     }
 }
+
+@Suite("Local network host detection")
+struct LocalNetworkHostTests {
+    @Test func classifiesHosts() {
+        #expect(LocalNetworkHost.isLocal("192.168.0.6:9000"))
+        #expect(LocalNetworkHost.isLocal("10.1.2.3"))
+        #expect(LocalNetworkHost.isLocal("172.20.0.1:443"))
+        #expect(LocalNetworkHost.isLocal("nas.local:9000"))
+        #expect(LocalNetworkHost.isLocal("[fe80::1]:9000"))
+        #expect(!LocalNetworkHost.isLocal("127.0.0.1:19000"))
+        #expect(!LocalNetworkHost.isLocal("172.32.0.1"))
+        #expect(!LocalNetworkHost.isLocal("s3.eu-central-1.amazonaws.com"))
+    }
+}
